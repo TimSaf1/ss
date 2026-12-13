@@ -1,5 +1,5 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import React, { useContext, useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react'
+import { useNavigate, useLocation, UNSAFE_LocationContext as LocationContext, UNSAFE_NavigationContext as NavigationContext } from 'react-router-dom'
 import { NAV, useDB, get, caps, set, cx, cl, clock, TR } from '../lib/core'
 import A from '../lib/audio'
 import { onTick } from '../lib/ticker'
@@ -10,16 +10,10 @@ const pt = (r, a) => [CX + r * Math.sin(a * RAD), CY - r * Math.cos(a * RAD)]
 const f = n => n.toFixed(2)
 
 function sector(a0, a1, ro, ri, bow = 0.5) {
-  const [x0, y0] = pt(ro, a0)
-  const [x1, y1] = pt(ro, a1)
-  const [x2, y2] = pt(ri, a1)
-  const [x3, y3] = pt(ri, a0)
-  const rm = (ro + ri) / 2
-  const [c1x, c1y] = pt(rm, a1 + bow)
-  const [c2x, c2y] = pt(rm, a0 - bow)
+  const [x0, y0] = pt(ro, a0), [x1, y1] = pt(ro, a1), [x2, y2] = pt(ri, a1), [x3, y3] = pt(ri, a0)
+  const rm = (ro + ri) / 2, [c1x, c1y] = pt(rm, a1 + bow), [c2x, c2y] = pt(rm, a0 - bow)
   return `M${f(x0)} ${f(y0)}A${ro} ${ro} 0 0 1 ${f(x1)} ${f(y1)}Q${f(c1x)} ${f(c1y)} ${f(x2)} ${f(y2)}A${ri} ${ri} 0 0 0 ${f(x3)} ${f(y3)}Q${f(c2x)} ${f(c2y)} ${f(x0)} ${f(y0)}Z`
 }
-
 const GL = {
   feed: 'M-8 -6h9a2 2 0 0 1 2 2v9h-11a2 2 0 0 1-2-2v-9Zm11 3h4v7',
   studio: 'M-7 -7v14M0 -7v14M7 -7v14M-10 -2h6M-3 3h6M4 -5h6',
@@ -31,23 +25,30 @@ const GL = {
   profile: 'M0 -1a3.2 3.2 0 1 0 0-6.4A3.2 3.2 0 0 0 0 -1ZM-7 7a7 7 0 0 1 14 0'
 }
 
+/* Замороженный location для уходящей страницы: не создаёт второй Router */
+function FrozenRouter({ location, children }) {
+  const nav = useContext(NavigationContext)
+  const value = useMemo(() => ({ location, navigationType: 'POP' }), [location])
+  return (
+    <LocationContext.Provider value={value}>
+      <NavigationContext.Provider value={nav}>{children}</NavigationContext.Provider>
+    </LocationContext.Provider>
+  )
+}
+
 export function Console({ routeId }) {
-  const nav = useNavigate()
-  const c = caps()
+  const nav = useNavigate(), c = caps()
   const keys = useMemo(() => {
     const w = (SPAN * 2 - GAP * (NAV.length - 1)) / NAV.length
     return NAV.map((n, i) => {
-      const a0 = -SPAN + i * (w + GAP)
-      const a1 = a0 + w
-      const mid = (a0 + a1) / 2
+      const a0 = -SPAN + i * (w + GAP), a1 = a0 + w, mid = (a0 + a1) / 2
       const [px, py] = pt((R1 + R2) / 2, mid)
       return { ...n, a0, a1, mid, px, py, dx: Math.sin(mid * RAD) * 4, dy: -Math.cos(mid * RAD) * 4 }
     })
   }, [])
   const act = n => {
     if (n.adult && !c.adult) { toast(n.l + ': раздел открывается с 14 лет', { tone: 'warn' }); return }
-    A.click()
-    nav('/' + n.id)
+    A.click(); nav('/' + n.id)
   }
   return (
     <>
@@ -71,8 +72,7 @@ export function Console({ routeId }) {
         </defs>
         <path d={sector(-SPAN - 2.2, SPAN + 2.2, R2 + 10, R1 - 10, 0)} fill="url(#chz)" stroke="var(--ln)" strokeWidth="1.1" />
         {keys.map((k, i) => {
-          const on = routeId === k.id
-          const lk = k.adult && !c.adult
+          const on = routeId === k.id, lk = k.adult && !c.adult
           return (
             <g key={k.id} className={cx('key', on && 'on', lk && 'lk')}
               style={{ '--kx': k.dx + 'px', '--ky': k.dy + 'px', '--kc': `var(${k.h})` }}
@@ -108,45 +108,30 @@ export function Console({ routeId }) {
 }
 
 export function PlayerBar() {
-  const S = useDB()
-  const p = S.player
-  const ui = S.ui
-  const [pos, setPos] = useState(0)
-  const [dur, setDur] = useState(0)
-  const [playing, setPlaying] = useState(false)
+  const S = useDB(), p = S.player, ui = S.ui
+  const [pos, setPos] = useState(0), [dur, setDur] = useState(0), [playing, setPlaying] = useState(false)
   const seeking = useRef(false)
-
   useEffect(() => onTick(() => {
     if (!seeking.current) setPos(A.pos())
-    setDur(A.dur())
-    setPlaying(A.playing())
+    setDur(A.dur()); setPlaying(A.playing())
   }), [])
-
   const uiSet = (k, v) => { set(s => ({ ...s, ui: { ...s.ui, [k]: v } })); A.applyUI() }
   const exportWav = async () => {
     if (gate()) return
     const t = p.trackId ? TR(p.trackId) : null
     if (!t?.snap) { toast('Выберите свой отрендеренный трек', { tone: 'warn' }); return }
-    try {
-      const b = await A.trackBuf(t)
-      A.download(A.wav(b), t.name.replace(/\s+/g, '-') + '.wav')
-      toast('WAV выгружен')
-    } catch (e) { toast('Экспорт: ' + e.message, { tone: 'bad' }) }
+    try { const b = await A.trackBuf(t); A.download(A.wav(b), t.name.replace(/\s+/g, '-') + '.wav'); toast('WAV выгружен') }
+    catch (e) { toast('Экспорт: ' + e.message, { tone: 'bad' }) }
   }
-
   return (
     <footer className="player" aria-label="Глобальный плеер">
       <div className="plin">
         <div className="pg now">
           <Btn kind={playing ? 'pri' : ''} icon={playing ? 'pause' : 'play'} title={playing ? 'Пауза' : 'Играть'}
-            onClick={() => {
-              if (A.playing()) A.pause()
-              else if (!A.resume()) toast('Выберите трек в ленте, чартах или каталоге прослушивания', { tone: 'warn' })
-            }} />
+            onClick={() => { if (A.playing()) A.pause(); else if (!A.resume()) toast('Выберите трек в ленте или чартах', { tone: 'warn' }) }} />
           <Btn kind="gh" icon="stop" title="Стоп" onClick={() => A.stop()} />
           <div className="nowt">
-            {p.authorId
-              ? <ULink id={p.authorId} size={28} sub={p.title} />
+            {p.authorId ? <ULink id={p.authorId} size={28} sub={p.title} />
               : <><b>{p.title || 'Ничего не играет'}</b><span className="sub">{p.author || 'Выберите трек'}</span></>}
           </div>
         </div>
@@ -157,7 +142,7 @@ export function PlayerBar() {
             style={{ '--p': (pos / Math.max(1, dur) * 100) + '%' }}
             onPointerDown={() => { seeking.current = true }}
             onPointerUp={() => { seeking.current = false; A.seek(pos) }}
-            onChange={e => { const v = parseFloat(e.target.value); setPos(v); A.seek(v) }} />
+            onChange={e => { const v = parseFloat(e.target.value); setPos(v); if (!seeking.current) A.seek(v) }} />
           <span className="tm mono">{clock(dur)}</span>
           <Scope />
         </div>
@@ -189,8 +174,10 @@ export function PlayerBar() {
   )
 }
 
-/* ═══ переход: 1) текущая страница + волна  2) сдвиг текущей  3) выезд новой ═══ */
-const PH = { wave: 520, outA: 560, outB: 980, inA: 1040, inB: 1560, end: 1580 }
+/* фаза 1: текущая страница неподвижна, по ней идёт волна
+   фаза 2: текущая уезжает влево, сзади сыпятся частицы
+   фаза 3: новая выезжает справа */
+const PH = { wave: 540, outA: 580, outB: 1000, inA: 1060, inB: 1580, end: 1600 }
 const eo = t => 1 - Math.pow(1 - t, 3)
 const eio = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
 const sg = (t, a, b) => cl((t - a) / (b - a), 0, 1)
@@ -201,33 +188,27 @@ const STR = [
 ]
 
 export function Stage({ routeKey, children }) {
-  const wrap = useRef(null)
-  const cv = useRef(null)
-  const outRef = useRef(null)
-  const inRef = useRef(null)
-
-  /* committed — то, что реально стоит на экране; обновляется только вне перехода */
+  const loc = useLocation()
+  const wrap = useRef(null), cv = useRef(null), outRef = useRef(null), inRef = useRef(null)
   const committed = useRef({ key: routeKey, node: children })
   const latest = useRef(children)
+  const prevLoc = useRef(loc)
   const trans = useRef(null)
   const stopRaf = useRef(null)
   const [out, setOut] = useState(null)
 
   const clearFx = () => {
-    const el = cv.current
-    if (!el) return
+    const el = cv.current; if (!el) return
     const r = el.getBoundingClientRect()
     el.getContext('2d').clearRect(0, 0, r.width, r.height)
     el.classList.remove('live')
   }
-
   const settle = key => {
     if (stopRaf.current) { stopRaf.current(); stopRaf.current = null }
     if (outRef.current) { outRef.current.style.transform = ''; outRef.current.style.opacity = '' }
     if (inRef.current) {
-      inRef.current.style.transform = ''
-      inRef.current.style.opacity = ''
-      inRef.current.style.pointerEvents = ''
+      inRef.current.style.transform = ''; inRef.current.style.opacity = ''
+      inRef.current.style.visibility = ''; inRef.current.style.pointerEvents = ''
     }
     clearFx()
     trans.current = null
@@ -235,46 +216,37 @@ export function Stage({ routeKey, children }) {
     setOut(null)
   }
 
-  /* 1 — старт перехода ДО отрисовки кадра, старая страница замораживается */
   useLayoutEffect(() => {
     if (routeKey === committed.current.key) return
     if (trans.current) settle(trans.current.to)
     const frozen = committed.current
     trans.current = { from: frozen.key, to: routeKey }
-    setOut(frozen)
+    setOut({ key: frozen.key, node: frozen.node, loc: prevLoc.current })
   }, [routeKey])
 
-  /* 2 — анимация */
   useLayoutEffect(() => {
     if (!out || !inRef.current) return
-    const outEl = outRef.current
-    const inEl = inRef.current
+    const outEl = outRef.current, inEl = inRef.current
     const ui = get().ui
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-    const speed = ui.speed ?? 1
-    const dens = ui.density ?? 1
+    const speed = ui.speed ?? 1, dens = ui.density ?? 1
     const r = wrap.current.getBoundingClientRect()
     const dpr = Math.min(2, window.devicePixelRatio || 1)
     const el = cv.current
-    el.width = Math.round(r.width * dpr)
-    el.height = Math.round(r.height * dpr)
-    el.style.width = r.width + 'px'
-    el.style.height = r.height + 'px'
-    const g = el.getContext('2d')
-    g.setTransform(dpr, 0, 0, dpr, 0, 0)
+    el.width = Math.round(r.width * dpr); el.height = Math.round(r.height * dpr)
+    el.style.width = r.width + 'px'; el.style.height = r.height + 'px'
+    const g = el.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0)
     const cs = getComputedStyle(el)
     const cols = ['--c1', '--c2', '--c3'].map(c => cs.getPropertyValue(c).trim())
-    const W = r.width, H = r.height
-    const parts = []
-    const MAX = Math.round(400 * dens)
+    const W = r.width, H = r.height, parts = [], MAX = Math.round(400 * dens)
     el.classList.add('live')
     if (!reduced) A.whoosh()
     const t0 = performance.now()
 
-    /* новая страница скрыта и не принимает ввод, пока не наступит третья фаза */
+    inEl.style.visibility = 'hidden'
     inEl.style.pointerEvents = 'none'
-    inEl.style.transform = reduced ? 'none' : 'translate3d(104%,0,0) scale(.965)'
     inEl.style.opacity = '0'
+    inEl.style.transform = reduced ? 'none' : 'translate3d(104%,0,0) scale(.965)'
     if (outEl) { outEl.style.transform = 'none'; outEl.style.opacity = '1' }
 
     const stop = onTick(now => {
@@ -284,66 +256,45 @@ export function Stage({ routeKey, children }) {
       if (reduced) {
         const half = 130
         if (outEl) outEl.style.opacity = String(1 - sg(t, 0, half))
-        inEl.style.opacity = String(sg(t, half, half * 2))
+        if (t >= half) { inEl.style.visibility = 'visible'; inEl.style.opacity = String(sg(t, half, half * 2)) }
         if (t >= half * 2) settle(routeKey)
         return
       }
 
-      /* фаза 1 — волна поверх текущей страницы, обе страницы неподвижны */
       const wt = sg(t, 0, PH.wave)
       if (wt > 0 && wt < 1) {
-        const hx = W * 1.18 - wt * W * 1.42
-        const fade = Math.sin(Math.PI * wt)
-        g.save()
-        g.globalCompositeOperation = 'lighter'
+        const hx = W * 1.18 - wt * W * 1.42, fade = Math.sin(Math.PI * wt)
+        g.save(); g.globalCompositeOperation = 'lighter'
         const grd = g.createLinearGradient(hx - 60, 0, hx + 60, 0)
-        grd.addColorStop(0, 'transparent')
-        grd.addColorStop(0.5, cols[1])
-        grd.addColorStop(1, 'transparent')
-        g.globalAlpha = 0.15 * fade
-        g.fillStyle = grd
-        g.fillRect(hx - 60, 0, 120, H)
-        g.globalAlpha = 1
+        grd.addColorStop(0, 'transparent'); grd.addColorStop(0.5, cols[1]); grd.addColorStop(1, 'transparent')
+        g.globalAlpha = 0.15 * fade; g.fillStyle = grd; g.fillRect(hx - 60, 0, 120, H); g.globalAlpha = 1
         STR.forEach((st, si) => {
-          g.beginPath()
-          g.strokeStyle = cols[si]
-          g.lineWidth = st.w
-          g.shadowBlur = ui.glow ? 15 : 0
-          g.shadowColor = cols[si]
-          g.globalAlpha = 0.9 * fade
+          g.beginPath(); g.strokeStyle = cols[si]; g.lineWidth = st.w
+          g.shadowBlur = ui.glow ? 15 : 0; g.shadowColor = cols[si]; g.globalAlpha = 0.9 * fade
           const half = W * 0.31
           for (let x = hx - half; x <= hx + half; x += 6) {
-            const u2 = (x - hx) / half
-            const env = Math.exp(-u2 * u2 * 3.2)
+            const u2 = (x - hx) / half, env = Math.exp(-u2 * u2 * 3.2)
             const y = H * 0.5 + Math.sin(x * st.k + wt * 13 + st.ph) * H * st.amp * env + Math.sin(x * 0.043 - wt * 9) * H * 0.035 * env
             if (x === hx - half) g.moveTo(x, y); else g.lineTo(x, y)
           }
           g.stroke()
         })
-        g.shadowBlur = 0
-        g.globalAlpha = fade
-        g.fillStyle = cols[2]
-        g.beginPath()
-        g.arc(hx, H * 0.5, 5 + 3 * fade, 0, 6.283)
-        g.fill()
-        g.restore()
+        g.shadowBlur = 0; g.globalAlpha = fade; g.fillStyle = cols[2]
+        g.beginPath(); g.arc(hx, H * 0.5, 5 + 3 * fade, 0, 6.283); g.fill(); g.restore()
         const spawn = Math.round(3 * dens)
         for (let i = 0; i < spawn && parts.length < MAX; i++) {
           const x = hx + (Math.random() - 0.5) * W * 0.5
-          const u2 = (x - hx) / (W * 0.31)
-          const env = Math.exp(-u2 * u2 * 3.2)
+          const u2 = (x - hx) / (W * 0.31), env = Math.exp(-u2 * u2 * 3.2)
           if (env < 0.12) continue
           parts.push({
             x, y: H * 0.5 + Math.sin(x * 0.017 + wt * 13) * H * 0.17 * env,
-            vx: -60 - Math.random() * 150,
-            vy: (Math.random() < 0.5 ? -1 : 1) * (70 + Math.random() * 210),
+            vx: -60 - Math.random() * 150, vy: (Math.random() < 0.5 ? -1 : 1) * (70 + Math.random() * 210),
             life: 0, max: 0.55 + Math.random() * 0.65, r: 1.3 + Math.random() * 2.6,
             c: cols[(Math.random() * 3) | 0], kind: Math.random() < 0.22 ? 'ring' : 'dot'
           })
         }
       }
 
-      /* фаза 2 — текущая страница уезжает влево, сзади вылетают частицы */
       const ot = eio(sg(t, PH.outA, PH.outB))
       if (outEl) {
         outEl.style.transform = `translate3d(${-108 * ot}%,0,0)`
@@ -362,47 +313,29 @@ export function Stage({ routeKey, children }) {
         }
       }
 
-      /* фаза 3 — новая страница выезжает справа */
       if (t >= PH.inA) {
         const it = eo(sg(t, PH.inA, PH.inB))
+        inEl.style.visibility = 'visible'
         inEl.style.transform = `translate3d(${104 * (1 - it)}%,0,0) scale(${0.965 + 0.035 * it})`
         inEl.style.opacity = String(it)
         if (it > 0.97) inEl.style.pointerEvents = ''
       }
 
-      g.save()
-      g.globalCompositeOperation = 'lighter'
+      g.save(); g.globalCompositeOperation = 'lighter'
       for (let i = parts.length - 1; i >= 0; i--) {
         const p = parts[i]
         p.life += 1 / 60
         if (p.life >= p.max) { parts.splice(i, 1); continue }
-        p.x += p.vx / 60
-        p.y += p.vy / 60
-        p.vy *= 0.985
-        p.vx *= 0.99
+        p.x += p.vx / 60; p.y += p.vy / 60; p.vy *= 0.985; p.vx *= 0.99
         const a = 1 - p.life / p.max
-        g.globalAlpha = a * 0.95
-        g.fillStyle = p.c
-        g.strokeStyle = p.c
-        g.shadowBlur = ui.glow ? 10 : 0
-        g.shadowColor = p.c
+        g.globalAlpha = a * 0.95; g.fillStyle = p.c; g.strokeStyle = p.c
+        g.shadowBlur = ui.glow ? 10 : 0; g.shadowColor = p.c
         if (p.kind === 'ring') {
-          g.lineWidth = 1.2
-          g.beginPath()
-          g.arc(p.x, p.y, p.r * (1 + p.life * 2.2), 0, 6.283)
-          g.stroke()
+          g.lineWidth = 1.2; g.beginPath(); g.arc(p.x, p.y, p.r * (1 + p.life * 2.2), 0, 6.283); g.stroke()
         } else if (p.kind === 'shard') {
           p.rot += p.spin / 60
-          g.save()
-          g.translate(p.x, p.y)
-          g.rotate(p.rot)
-          g.fillRect(-p.r, -p.r * 0.34, p.r * 2, p.r * 0.68)
-          g.restore()
-        } else {
-          g.beginPath()
-          g.arc(p.x, p.y, p.r * a, 0, 6.283)
-          g.fill()
-        }
+          g.save(); g.translate(p.x, p.y); g.rotate(p.rot); g.fillRect(-p.r, -p.r * 0.34, p.r * 2, p.r * 0.68); g.restore()
+        } else { g.beginPath(); g.arc(p.x, p.y, p.r * a, 0, 6.283); g.fill() }
       }
       g.restore()
       if (t >= PH.end) settle(routeKey)
@@ -412,17 +345,19 @@ export function Stage({ routeKey, children }) {
     return () => { stop(); if (stopRaf.current === stop) stopRaf.current = null }
   }, [out])
 
-  /* 3 — держим committed актуальным, пока перехода нет */
-  useEffect(() => {
-    if (!trans.current) committed.current = { key: routeKey, node: children }
-  })
+  useEffect(() => { if (!trans.current) committed.current = { key: routeKey, node: children } })
   useEffect(() => { latest.current = children })
+  useEffect(() => { prevLoc.current = loc })
   useEffect(() => () => { if (stopRaf.current) stopRaf.current() }, [])
 
   return (
     <div className="stagew" ref={wrap}>
       <div className="stage">
-        {out && <div className="page" key={out.key} ref={outRef}>{out.node}</div>}
+        {out && (
+          <div className="page" key={out.key} ref={outRef} aria-hidden="true">
+            <FrozenRouter location={out.loc}>{out.node}</FrozenRouter>
+          </div>
+        )}
         <div className={cx('page', out && 'in')} key={routeKey} ref={out ? inRef : null}>{children}</div>
       </div>
       <canvas className="fx" ref={cv} aria-hidden="true" />
